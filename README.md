@@ -13,8 +13,14 @@ The database and application features are in their beginning stages
 - MySQL for the database
 
 ## Setup
+Open Git Bash and Clone the repository:
 
-From a fresh clone's project folder, run these in Git Bash:
+```bash
+git clone https://github.com/Jboone04/CSC4710-Project2.git
+cd CSC4710-Project2
+```
+
+Then run these in Git Bash:
 
 ```bash
 npm ci
