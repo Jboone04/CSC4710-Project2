@@ -3,14 +3,13 @@ Project 2 of CSC 4710 Of Course
 
 ## Current status
 
-The starter Express backend provides GET /api/health.
-The database and application features are in their beginning stages
+The Express backend provides GET /api/health and the Part 3 dashboard with ten MySQL reports.
 
 ## Requirements
 
 - Node.js 24.x and npm
 - Git
-- MySQL for the database
+- MySQL 8 for the database and reports
 
 ## Setup
 Open Git Bash and Clone the repository:
@@ -47,11 +46,12 @@ npm run dev
 
 ## Database
 
-MySQL will be used as usual. The database/schema.sql and
-database/seed.sql files are just placeholders for now.
+The team schema is in `database/flooring_business.sql`. The dashboard also uses
+`database/dashboard-migration.sql`. The ten numbered statements are in `sql.txt`.
 
-Local database settings belong in .env.
-The shared .env.example contains configuration placeholders.
+The [dashboard setup and recording guide](docs/dashboard-demo.md) covers the local
+demo, the expected before and after results, and setup against the team database.
+Local credentials belong in `.env`, which Git ignores.
 
 ## Team contributions
 
