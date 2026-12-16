@@ -1,2 +1,256 @@
-10 Dashboard Queries go here!
+-- 1. Best Customers
+WITH LatestVersion AS (
+    SELECT bill_id, total_amount,
+           ROW_NUMBER() OVER (PARTITION BY bill_id ORDER BY version_number DESC) AS revision_rank
+    FROM BillVersion
+),
+PaymentProgress AS (
+    SELECT bv.bill_id, p.payment_date, p.amount_paid,
+           SUM(p.amount_paid) OVER (
+               PARTITION BY bv.bill_id ORDER BY p.payment_date, p.payment_id
+               ROWS UNBOUNDED PRECEDING
+           ) AS running_total
+    FROM Payment p
+    JOIN BillVersion bv ON bv.bill_version_id = p.bill_version_id
+),
+BillTotals AS (
+    SELECT b.bill_id, b.order_id, b.bill_date, v.total_amount,
+           COALESCE(SUM(p.amount_paid), 0) AS total_paid,
+           MIN(CASE WHEN p.running_total >= v.total_amount THEN p.payment_date END) AS paid_at
+    FROM Bill b
+    JOIN LatestVersion v ON v.bill_id = b.bill_id AND v.revision_rank = 1
+    LEFT JOIN PaymentProgress p ON p.bill_id = b.bill_id
+    GROUP BY b.bill_id, b.order_id, b.bill_date, v.total_amount
+),
+PaidOrders AS (
+    SELECT b0.order_id, SUM(b.total_paid) AS total_paid
+    FROM Bill b0
+    LEFT JOIN BillTotals b ON b.bill_id = b0.bill_id
+    GROUP BY b0.order_id
+    HAVING COUNT(b.bill_id) = COUNT(*)
+       AND MIN(CASE WHEN b.total_paid >= b.total_amount THEN 1 ELSE 0 END) = 1
+       AND SUM(b.total_paid) > 0
+)
+SELECT c.client_id, CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       COUNT(*) AS completed_projects, SUM(p.total_paid) AS total_paid
+FROM Client c
+JOIN FlooringRequest r ON r.client_id = c.client_id
+JOIN Quote q ON q.request_id = r.request_id
+JOIN FlooringOrder o ON o.accepted_quote_id = q.quote_id
+JOIN PaidOrders p ON p.order_id = o.order_id
+WHERE LOWER(o.status) = 'completed'
+GROUP BY c.client_id, c.first_name, c.last_name
+ORDER BY total_paid DESC, c.client_id;
 
+-- 2. Window Shoppers
+SELECT c.client_id, CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       COUNT(r.request_id) AS request_count
+FROM Client c
+JOIN FlooringRequest r ON r.client_id = c.client_id
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM FlooringRequest ar
+    JOIN Quote q ON q.request_id = ar.request_id
+    LEFT JOIN FlooringOrder o ON o.accepted_quote_id = q.quote_id
+    WHERE ar.client_id = c.client_id
+      AND (LOWER(q.status) = 'accepted' OR o.order_id IS NOT NULL)
+)
+GROUP BY c.client_id, c.first_name, c.last_name
+HAVING COUNT(r.request_id) >= 3
+ORDER BY request_count DESC, c.client_id;
+
+-- 3. This Month's Flooring Sales
+-- Bind the first day of the selected month, then the first day of the next month.
+SELECT CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       r.request_id, r.service_address, q.quote_id, o.accepted_at,
+       q.total_price AS quoted_amount,
+       COALESCE(o.scheduled_installation_date, q.proposed_installation_date) AS scheduled_installation_date
+FROM FlooringOrder o
+JOIN Quote q ON q.quote_id = o.accepted_quote_id
+JOIN FlooringRequest r ON r.request_id = q.request_id
+JOIN Client c ON c.client_id = r.client_id
+WHERE o.accepted_at >= ? AND o.accepted_at < ?
+ORDER BY o.accepted_at, q.quote_id;
+
+-- 4. Registered but Inactive Clients
+SELECT c.client_id, CONCAT(c.first_name, ' ', c.last_name) AS client_name, c.email
+FROM Client c
+WHERE NOT EXISTS (
+    SELECT 1 FROM FlooringRequest r WHERE r.client_id = c.client_id
+)
+ORDER BY c.last_name, c.first_name, c.client_id;
+
+-- 5. Largest Flooring Project
+WITH ProjectSizes AS (
+    SELECT o.order_id, o.accepted_quote_id, o.completion_date, o.agreed_total,
+           SUM(a.square_footage) AS total_square_footage
+    FROM FlooringOrder o
+    JOIN OrderArea a ON a.order_id = o.order_id
+    WHERE LOWER(o.status) = 'completed'
+    GROUP BY o.order_id, o.accepted_quote_id, o.completion_date, o.agreed_total
+)
+SELECT CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       r.request_id, s.order_id, s.total_square_footage, s.completion_date,
+       s.agreed_total AS total_project_price
+FROM ProjectSizes s
+JOIN Quote q ON q.quote_id = s.accepted_quote_id
+JOIN FlooringRequest r ON r.request_id = q.request_id
+JOIN Client c ON c.client_id = r.client_id
+WHERE s.total_square_footage = (SELECT MAX(total_square_footage) FROM ProjectSizes)
+ORDER BY s.order_id;
+
+-- 6. Most Popular Flooring Materials
+WITH InstalledAreas AS (
+    SELECT DISTINCT m.product_id, a.order_area_id, a.square_footage
+    FROM OrderMaterial m
+    JOIN OrderArea a ON a.order_area_id = m.area_id AND a.order_id = m.order_id
+    JOIN FlooringOrder o ON o.order_id = a.order_id
+    WHERE LOWER(o.status) = 'completed' AND m.actual_quantity > 0
+)
+SELECT p.product_id, p.product_name, p.material,
+       COALESCE(SUM(a.square_footage), 0) AS installed_square_footage
+FROM FlooringProduct p
+LEFT JOIN InstalledAreas a ON a.product_id = p.product_id
+GROUP BY p.product_id, p.product_name, p.material
+ORDER BY installed_square_footage DESC, p.product_id;
+
+-- 7. Material Cost Analysis
+WITH MaterialTotals AS (
+    SELECT m.order_id, m.product_id, SUM(m.estimated_quantity) AS estimated_quantity,
+           SUM(m.actual_quantity) AS actual_quantity,
+           SUM(m.actual_quantity * COALESCE(m.actual_unit_price, m.estimated_unit_price)) AS actual_material_cost
+    FROM OrderMaterial m
+    JOIN FlooringOrder o ON o.order_id = m.order_id
+    WHERE LOWER(o.status) = 'completed'
+    GROUP BY m.order_id, m.product_id
+    HAVING COUNT(m.actual_quantity) = COUNT(*)
+)
+SELECT CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       m.order_id, p.product_name, p.pricing_unit, m.estimated_quantity, m.actual_quantity,
+       ROUND(100 * (m.actual_quantity - m.estimated_quantity) / m.estimated_quantity, 2) AS percentage_difference,
+       ROUND((m.actual_quantity - m.estimated_quantity) * m.actual_material_cost
+             / NULLIF(m.actual_quantity, 0), 2) AS additional_material_cost
+FROM MaterialTotals m
+JOIN FlooringProduct p ON p.product_id = m.product_id
+JOIN FlooringOrder o ON o.order_id = m.order_id
+JOIN Quote q ON q.quote_id = o.accepted_quote_id
+JOIN FlooringRequest r ON r.request_id = q.request_id
+JOIN Client c ON c.client_id = r.client_id
+WHERE m.actual_quantity >= m.estimated_quantity * 1.10
+ORDER BY percentage_difference DESC, m.order_id, p.product_id;
+
+-- 8. Overdue Bills
+WITH LatestVersion AS (
+    SELECT bill_id, total_amount,
+           ROW_NUMBER() OVER (PARTITION BY bill_id ORDER BY version_number DESC) AS revision_rank
+    FROM BillVersion
+),
+PaymentProgress AS (
+    SELECT bv.bill_id, p.payment_date, p.amount_paid,
+           SUM(p.amount_paid) OVER (
+               PARTITION BY bv.bill_id ORDER BY p.payment_date, p.payment_id
+               ROWS UNBOUNDED PRECEDING
+           ) AS running_total
+    FROM Payment p
+    JOIN BillVersion bv ON bv.bill_version_id = p.bill_version_id
+),
+BillTotals AS (
+    SELECT b.bill_id, b.order_id, b.bill_date, v.total_amount,
+           COALESCE(SUM(p.amount_paid), 0) AS total_paid,
+           MIN(CASE WHEN p.running_total >= v.total_amount THEN p.payment_date END) AS paid_at
+    FROM Bill b
+    JOIN LatestVersion v ON v.bill_id = b.bill_id AND v.revision_rank = 1
+    LEFT JOIN PaymentProgress p ON p.bill_id = b.bill_id
+    GROUP BY b.bill_id, b.order_id, b.bill_date, v.total_amount
+)
+SELECT CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       b.bill_id, b.bill_date, b.total_amount - b.total_paid AS amount_due,
+       TIMESTAMPDIFF(DAY, b.bill_date, CURRENT_TIMESTAMP) AS days_outstanding
+FROM BillTotals b
+JOIN FlooringOrder o ON o.order_id = b.order_id
+JOIN Quote q ON q.quote_id = o.accepted_quote_id
+JOIN FlooringRequest r ON r.request_id = q.request_id
+JOIN Client c ON c.client_id = r.client_id
+WHERE b.total_paid < b.total_amount
+  AND CURRENT_TIMESTAMP > b.bill_date + INTERVAL 7 DAY
+ORDER BY b.bill_date, b.bill_id;
+
+-- 9. Problem Customers
+WITH LatestVersion AS (
+    SELECT bill_id, total_amount,
+           ROW_NUMBER() OVER (PARTITION BY bill_id ORDER BY version_number DESC) AS revision_rank
+    FROM BillVersion
+),
+PaymentProgress AS (
+    SELECT bv.bill_id, p.payment_date, p.amount_paid,
+           SUM(p.amount_paid) OVER (
+               PARTITION BY bv.bill_id ORDER BY p.payment_date, p.payment_id
+               ROWS UNBOUNDED PRECEDING
+           ) AS running_total
+    FROM Payment p
+    JOIN BillVersion bv ON bv.bill_version_id = p.bill_version_id
+),
+BillTotals AS (
+    SELECT b.bill_id, b.order_id, b.bill_date, v.total_amount,
+           COALESCE(SUM(p.amount_paid), 0) AS total_paid,
+           MIN(CASE WHEN p.running_total >= v.total_amount THEN p.payment_date END) AS paid_at
+    FROM Bill b
+    JOIN LatestVersion v ON v.bill_id = b.bill_id AND v.revision_rank = 1
+    LEFT JOIN PaymentProgress p ON p.bill_id = b.bill_id
+    GROUP BY b.bill_id, b.order_id, b.bill_date, v.total_amount
+)
+SELECT c.client_id, CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       SUM(CASE WHEN COALESCE(b.paid_at, CURRENT_TIMESTAMP) > b.bill_date + INTERVAL 7 DAY
+                THEN 1 ELSE 0 END) AS overdue_bills
+FROM BillTotals b
+JOIN FlooringOrder o ON o.order_id = b.order_id
+JOIN Quote q ON q.quote_id = o.accepted_quote_id
+JOIN FlooringRequest r ON r.request_id = q.request_id
+JOIN Client c ON c.client_id = r.client_id
+WHERE b.total_amount > 0
+GROUP BY c.client_id, c.first_name, c.last_name
+HAVING overdue_bills >= 2
+   AND SUM(CASE WHEN b.paid_at > b.bill_date + INTERVAL 7 DAY
+                 AND b.paid_at <= b.bill_date + INTERVAL 14 DAY
+                THEN 1 ELSE 0 END) = 0
+ORDER BY overdue_bills DESC, c.client_id;
+
+-- 10. Excellent Customers
+WITH LatestVersion AS (
+    SELECT bill_id, total_amount,
+           ROW_NUMBER() OVER (PARTITION BY bill_id ORDER BY version_number DESC) AS revision_rank
+    FROM BillVersion
+),
+PaymentProgress AS (
+    SELECT bv.bill_id, p.payment_date, p.amount_paid,
+           SUM(p.amount_paid) OVER (
+               PARTITION BY bv.bill_id ORDER BY p.payment_date, p.payment_id
+               ROWS UNBOUNDED PRECEDING
+           ) AS running_total
+    FROM Payment p
+    JOIN BillVersion bv ON bv.bill_version_id = p.bill_version_id
+),
+BillTotals AS (
+    SELECT b.bill_id, b.order_id, b.bill_date, v.total_amount,
+           COALESCE(SUM(p.amount_paid), 0) AS total_paid,
+           MIN(CASE WHEN p.running_total >= v.total_amount THEN p.payment_date END) AS paid_at
+    FROM Bill b
+    JOIN LatestVersion v ON v.bill_id = b.bill_id AND v.revision_rank = 1
+    LEFT JOIN PaymentProgress p ON p.bill_id = b.bill_id
+    GROUP BY b.bill_id, b.order_id, b.bill_date, v.total_amount
+)
+SELECT c.client_id, CONCAT(c.first_name, ' ', c.last_name) AS client_name,
+       COUNT(*) AS number_of_bills, SUM(b.total_paid) AS total_paid,
+       ROUND(AVG(TIMESTAMPDIFF(SECOND, b.bill_date, b.paid_at)) / 3600, 2) AS average_payment_hours
+FROM Client c
+JOIN FlooringRequest r ON r.client_id = c.client_id
+JOIN Quote q ON q.request_id = r.request_id
+JOIN FlooringOrder o ON o.accepted_quote_id = q.quote_id
+JOIN Bill b0 ON b0.order_id = o.order_id
+LEFT JOIN BillTotals b ON b.bill_id = b0.bill_id
+GROUP BY c.client_id, c.first_name, c.last_name
+HAVING COUNT(b.paid_at) = COUNT(*)
+   AND MIN(CASE WHEN b.paid_at >= b.bill_date
+                 AND b.paid_at <= b.bill_date + INTERVAL 24 HOUR
+                THEN 1 ELSE 0 END) = 1
+ORDER BY total_paid DESC, c.client_id;

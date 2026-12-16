@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anna Johnson | Flooring dashboard</title>
+  <link rel="stylesheet" href="/dashboard/dashboard.css">
+  <script type="module" src="/dashboard/dashboard.js"></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <p class="owner">Anna Johnson Flooring</p>
+      <h1>Business dashboard</h1>
+    </header>
+
+    <section aria-label="Report selection" class="panel controls">
+      <form id="report-form">
+        <label>Report
+          <select id="report" required></select>
+        </label>
+        <label id="month-field" hidden>Sales month
+          <input type="month" id="month" min="1000-01" max="9998-12">
+        </label>
+        <button id="run" type="submit" disabled>Run report</button>
+      </form>
+    </section>
+
+    <section id="demo" class="panel demo" aria-labelledby="demo-heading" hidden>
+      <div>
+        <h2 id="demo-heading">Demo data</h2>
+        <p id="scenario-status"></p>
+      </div>
+      <div class="demo-actions">
+        <button type="button" data-scenario="before">Reset to before</button>
+        <button type="button" data-scenario="after">Apply demo changes</button>
+      </div>
+    </section>
+
+    <section class="panel results" aria-labelledby="results-heading">
+      <h2 id="results-heading">Report results</h2>
+      <p id="status" role="status">Loading reports…</p>
+      <div class="table-scroll">
+        <table id="results-table" aria-labelledby="results-heading" hidden>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <details id="sql-detail" hidden>
+        <summary>View SQL</summary>
+        <p id="parameters" hidden></p>
+        <pre><code id="sql"></code></pre>
+      </details>
+    </section>
+  </main>
+</body>
+</html>
